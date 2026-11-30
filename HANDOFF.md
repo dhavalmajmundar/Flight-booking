@@ -30,6 +30,45 @@ Last updated: 2026-11-30
 - Added `artifacts/` to root `.gitignore`.
 - Verified `client_app`: `flutter analyze --no-fatal-infos` reported 0 issues, and `flutter test` passed all 5 widget tests.
 
+## 2026-11-30 companion app CI: Android build failing on Gradle version
+
+- `build-apps.yml`'s Android job started failing (`flutter build apk
+  --release`) with: "Your project's Gradle version (9.1.0) is lower than
+  Flutter's minimum supported version of 9.3.1." This surfaced on the push
+  for the "default travelers" change below only because that change
+  touched `client_app/**`, which is this workflow's trigger path — it is
+  **not caused by that change**. `git log` confirms
+  `gradle-wrapper.properties` has pinned `9.1.0` unchanged since the app
+  was first scaffolded (`7a17ff2`); what actually changed is the CI
+  environment: `build-apps.yml` uses `subosito/flutter-action@v2` with
+  `channel: stable` and no version pin, so every run picks up whatever
+  Flutter currently ships as stable, and a recent stable release raised
+  Flutter's own minimum required Gradle version past what this repo had
+  pinned. Same root-cause *shape* as the calendar-drift test failures
+  noted above (an unpinned/relative value silently drifting out from
+  under the repo over time), just in the Android toolchain instead of
+  test fixtures.
+- Fix: bumped `client_app/android/gradle/wrapper/gradle-wrapper.properties`
+  `distributionUrl` from `gradle-9.1.0-all.zip` to `gradle-9.3.1-all.zip`
+  (confirmed a real released version, not a guess). Did not touch the
+  Android Gradle Plugin version (`9.0.1` in `settings.gradle.kts`) or
+  Kotlin plugin version — the error only cited the Gradle version itself,
+  and I didn't want to change more than the one thing actually reported
+  broken without being able to run an actual Android build locally (no
+  Android SDK/Gradle network access in this sandbox) to verify a larger
+  bump. Could not verify this fix by actually running the Android build —
+  **verification is the next GitHub Actions run on `build-apps.yml`**;
+  confirm it's green before trusting the rebuilt APK.
+- Not done, flagging as a recommendation rather than applying it myself:
+  since `channel: stable` has no version pin, this exact class of failure
+  (CI silently breaking because "stable" moved) can recur the next time
+  Flutter raises a toolchain minimum. Pinning `subosito/flutter-action` to
+  an explicit Flutter version (e.g. `flutter-version: 3.x.x`) would make
+  builds reproducible and immune to this, at the cost of needing a manual
+  bump when you actually want newer Flutter features. I didn't want to
+  guess a specific version to pin without being able to verify it builds
+  cleanly end-to-end in this sandbox.
+
 ## 2026-11-30 default travelers, result sorting/readability
 
 - User feedback after the hardening fix above: `/flight` and `/search`

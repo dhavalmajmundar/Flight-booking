@@ -1,6 +1,6 @@
 # Flight Bot Handoff
 
-Last updated: 2026-09-09
+Last updated: 2026-11-30
 
 ## Current status
 
@@ -24,6 +24,80 @@ Last updated: 2026-09-09
   and `flutter test` steps, which run automatically on push to `main` since
   this change touches `client_app/**`. Confirm that workflow run is green
   in GitHub Actions before installing the rebuilt APK/Windows zip.
+
+## 2026-11-30 bot hardening: long/flexible-search message failures
+
+- Proactive hardening, not a reported production bug: long flexible-date,
+  multi-leg international searches could produce a result message over
+  Telegram's hard 4096-character limit, and some dynamic fields were not
+  HTML-escaped, both of which can make `reply_text(parse_mode=HTML)` raise
+  `telegram.error.BadRequest` and get swallowed by a generic
+  `except Exception` with no useful detail in the logs.
+- `flight_bot/formatting.py`: refactored `format_results` to build the
+  message as logical blocks (header, flexible-date matrix, one per flight
+  option, recommendation) via a new internal `_build_blocks`.
+  `format_results()` itself is unchanged in output (byte-identical,
+  confirmed against the existing test and by direct comparison). Added
+  `format_results_chunks()`, which packs those blocks into a list of
+  messages each ≤ `MAX_MESSAGE_CHARS` (4000, safely under Telegram's 4096
+  limit), splitting on block boundaries and falling back to a line-level
+  (then hard character-level, as a last resort) split for the rare block
+  that alone exceeds the limit. Also closed an escaping gap: `leg.origin`,
+  `leg.destination`, and layover airport codes were not passed through
+  `html.escape` even though they come from raw provider data — they are now.
+- `flight_bot/bot.py`: `confirm()` now sends results via a new
+  `_send_result_messages()` helper that sends each chunk from
+  `format_results_chunks()` in order, attaching the inline booking keyboard
+  only to the final chunk. Added a specific `except BadRequest` branch
+  (imported from `telegram.error`) that logs the exact chunk index/count and
+  character length instead of the previous generic
+  "Unexpected search error", and falls back to sending a shorter top-3
+  summary (`limit=3`) before giving up with a plain "too long, narrow your
+  search" message — so a rejected message degrades gracefully instead of
+  silently failing or crashing the conversation.
+- `flight_bot/routestack.py`: `_search_dates` now explicitly catches
+  `httpx.TimeoutException` and `httpx.NetworkError` around its RouteStack
+  `_post` call and re-raises as a `FlightSearchError` with the specific
+  route/date context (e.g. `JFK->LAX on 2026-12-10`), making per-date
+  failures identifiable in logs. `search()`'s aggregation already tolerated
+  partial per-date failures (via `asyncio.gather(..., return_exceptions=True)`
+  plus "raise only if *all* dates failed"), but previously did so silently;
+  it now logs a warning naming how many of N date/airport searches failed
+  when at least one still succeeded, so partial failures are visible instead
+  of swallowed. The per-request timeout is unchanged (60s).
+- Tests added: `tests/test_formatting.py` — a 5-option, multi-leg,
+  international, flexible-date fixture confirming the unsplit message
+  exceeds 4096 chars and that `format_results_chunks` splits it into chunks
+  that are all ≤ the limit with balanced HTML tags per chunk; and an
+  escaping test for the `leg.origin`/`destination`/layover gap.
+  `tests/test_routestack.py` — a test that `_search_dates` wraps timeout and
+  network errors into a `FlightSearchError` naming the route, and a test
+  that 2 of 7 flexible-date searches failing still returns the 5 that
+  succeeded instead of raising.
+- Verification: ran the full suite in this sandbox (Python 3.10, with the
+  usual `enum.StrEnum` shim — the project itself still targets >=3.11,
+  where this is a non-issue). 68 passed, including all the new/updated
+  tests. 6 failures are pre-existing and unrelated to this change — they
+  hardcode calendar dates in 2026 that are now in the past relative to the
+  sandbox's clock (2026-11-30), tripping `departure < date.today()`-style
+  filters: `test_commands.py::test_no_call_date_suggestion_prefers_nearby_midweek`,
+  `test_commands.py::test_quick_request_parses_city_names_date_and_duration`,
+  `test_routestack.py::test_custom_flexible_day_range_controls_search_count`,
+  `test_routestack.py::test_search_timeout_handling`,
+  `test_routestack.py::test_search_keeps_over_budget_offers_for_warning_and_comparison`,
+  `test_watching.py::test_failures_at_the_fast_retry_cap_fall_back_to_the_full_adaptive_interval`.
+  These were confirmed failing for the same date-drift reason independent of
+  this change (traced each to a hardcoded `date(2026, ...)` fixture). **Not
+  fixed here** (out of scope for this task) — worth a follow-up to make
+  these tests use dates relative to `date.today()`, since more of them will
+  keep breaking every few months as the calendar advances.
+- An independent review pass (forked agent, read-only) checked the diff for
+  correctness; it found one real-but-minor gap (a single formatted *line*
+  that itself exceeds the chunk limit wasn't further split) which has been
+  fixed by adding a hard character-level wrap as a last resort in
+  `_pack_blocks`. Everything else it checked (exception ordering, escaping
+  completeness, booking-keyboard consistency between the 5-option and
+  3-option fallback paths, httpx exception types) came back clean.
 
 ## 2026-09-09 client app: silent connection-save failure
 

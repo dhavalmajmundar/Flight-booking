@@ -94,14 +94,19 @@ def selected_results(results: RankedResults, limit: int = 5) -> list[FlightOptio
     return selected
 
 
-def format_results(
+def _build_blocks(
     results: RankedResults,
     request: SearchRequest,
     origin_label: str,
     destination_label: str,
     observed_prices: list[float] | None = None,
     search_note: str | None = None,
-) -> str:
+    limit: int = 5,
+) -> list[str]:
+    """Build the message as a list of logical blocks (header, flexible-date
+    matrix, one per flight option, recommendation) so callers can either join
+    them into a single string (``format_results``) or pack them into
+    Telegram-sized chunks (``format_results_chunks``)."""
     labels: dict[tuple[str, float], list[str]] = {}
     for label, option in (
         ("Best overall", results.best_overall),
@@ -112,18 +117,26 @@ def format_results(
         if option:
             labels.setdefault(_option_key(option), []).append(label)
 
-    selected = selected_results(results)
+    selected = selected_results(results, limit=limit)
 
-    lines = [
+    blocks: list[str] = []
+
+    header_lines = [
         "✈️ <b>Live flight comparison</b>",
         f"{escape(origin_label)} → {escape(destination_label)}",
         f"Prices are total for {request.adults} adult(s), including provider-reported taxes/fees.",
         "",
     ]
     if search_note:
-        lines.extend([f"🔎 <b>Search strategy:</b> {escape(search_note)}", ""])
-    lines.extend(_flexible_date_lines(results, request))
+        header_lines.extend([f"🔎 <b>Search strategy:</b> {escape(search_note)}", ""])
+    blocks.append("\n".join(header_lines))
+
+    flex_lines = _flexible_date_lines(results, request)
+    if flex_lines:
+        blocks.append("\n".join(flex_lines))
+
     for rank, option in enumerate(selected, 1):
+        lines: list[str] = []
         tags = " · ".join(labels.get(_option_key(option), []))
         if tags:
             lines.append(f"<b>#{rank} — {escape(tags)}</b>")
@@ -133,7 +146,7 @@ def format_results(
         lines.append(f"<b>Airline:</b> {escape(airlines)}")
         for index, leg in enumerate(option.legs):
             direction = "Outbound" if index == 0 else "Return"
-            route = f"{leg.origin} → {leg.destination}"
+            route = f"{escape(leg.origin)} → {escape(leg.destination)}"
             times = (
                 f"{leg.departure:%a %b %d, %H:%M} → "
                 f"{leg.arrival:%a %b %d, %H:%M}"
@@ -145,7 +158,7 @@ def format_results(
             )
             if leg.layovers:
                 layover_text = ", ".join(
-                    f"{airport} {minutes_text(minutes)}"
+                    f"{escape(airport)} {minutes_text(minutes)}"
                     for airport, minutes in leg.layovers
                 )
                 lines.append(f"<b>Layover(s):</b> {layover_text}")
@@ -199,18 +212,124 @@ def format_results(
             if other:
                 lines.append(f"⚠️ {escape('; '.join(other))}")
         lines.append("")
+        blocks.append("\n".join(lines))
 
-    lines.extend(
-        [
-            "<b>Recommendation</b>",
-            "Book #1 for the best overall balance. Choose the option tagged Cheapest "
-            "only if its timing, connections, and baggage terms work for you; choose "
-            "Fastest when reduced travel time is worth any fare difference.",
-            "",
-            "Fares can change until ticketed. RouteStack is the search source; "
-            "the bot revalidates an itinerary before opening RouteStack's hosted "
-            "checkout. The bot does not take payment or issue tickets. "
-            "Change/cancellation terms and exact bag fees must be verified at checkout.",
-        ]
+    blocks.append(
+        "\n".join(
+            [
+                "<b>Recommendation</b>",
+                "Book #1 for the best overall balance. Choose the option tagged Cheapest "
+                "only if its timing, connections, and baggage terms work for you; choose "
+                "Fastest when reduced travel time is worth any fare difference.",
+                "",
+                "Fares can change until ticketed. RouteStack is the search source; "
+                "the bot revalidates an itinerary before opening RouteStack's hosted "
+                "checkout. The bot does not take payment or issue tickets. "
+                "Change/cancellation terms and exact bag fees must be verified at checkout.",
+            ]
+        )
     )
-    return "\n".join(lines)
+    return blocks
+
+
+def format_results(
+    results: RankedResults,
+    request: SearchRequest,
+    origin_label: str,
+    destination_label: str,
+    observed_prices: list[float] | None = None,
+    search_note: str | None = None,
+    limit: int = 5,
+) -> str:
+    blocks = _build_blocks(
+        results,
+        request,
+        origin_label,
+        destination_label,
+        observed_prices=observed_prices,
+        search_note=search_note,
+        limit=limit,
+    )
+    return "\n".join(blocks)
+
+
+# Telegram's hard per-message limit is 4096 characters; stay safely under it
+# so formatting/markup quirks never tip a chunk over the edge.
+MAX_MESSAGE_CHARS = 4000
+
+
+def _pack_blocks(blocks: list[str], max_chars: int) -> list[str]:
+    """Greedily pack pre-built blocks into chunks no longer than max_chars,
+    splitting between blocks whenever possible and falling back to a
+    line-level split for the rare block that alone exceeds the limit."""
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+
+    def flush() -> None:
+        nonlocal current, current_len
+        if current:
+            chunks.append("\n".join(current))
+        current = []
+        current_len = 0
+
+    for block in blocks:
+        block = block.rstrip("\n")
+        if not block:
+            continue
+        if len(block) > max_chars:
+            # Pathological case: a single option/section alone is too long
+            # (e.g. many layovers). Split it line by line instead of
+            # dropping it.
+            flush()
+            for line in block.split("\n"):
+                if len(line) > max_chars:
+                    # Last-resort: even a single line is too long (should
+                    # not happen with real flight data). Hard-wrap it so no
+                    # chunk ever exceeds max_chars.
+                    flush()
+                    for start in range(0, len(line), max_chars):
+                        chunks.append(line[start : start + max_chars])
+                    continue
+                addition = len(line) + (1 if current else 0)
+                if current and current_len + addition > max_chars:
+                    flush()
+                    addition = len(line)
+                current.append(line)
+                current_len += addition
+            continue
+        addition = len(block) + (1 if current else 0)
+        if current and current_len + addition > max_chars:
+            flush()
+            addition = len(block)
+        current.append(block)
+        current_len += addition
+
+    flush()
+    return chunks or [""]
+
+
+def format_results_chunks(
+    results: RankedResults,
+    request: SearchRequest,
+    origin_label: str,
+    destination_label: str,
+    observed_prices: list[float] | None = None,
+    search_note: str | None = None,
+    limit: int = 5,
+    max_chars: int = MAX_MESSAGE_CHARS,
+) -> list[str]:
+    """Like format_results, but split into a list of messages that each fit
+    within Telegram's message-length limit. Splits happen on logical
+    boundaries (header / flexible-date matrix / each flight option /
+    recommendation) rather than mid-sentence."""
+    blocks = _build_blocks(
+        results,
+        request,
+        origin_label,
+        destination_label,
+        observed_prices=observed_prices,
+        search_note=search_note,
+        limit=limit,
+    )
+    return _pack_blocks(blocks, max_chars)

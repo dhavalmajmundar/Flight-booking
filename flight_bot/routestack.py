@@ -6,6 +6,7 @@ import copy
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import time
@@ -18,6 +19,8 @@ import httpx
 from .config import Settings
 from .airports import is_domestic, local_airport, smart_baggage
 from .models import FlightOption, Leg, SearchRequest
+
+logger = logging.getLogger(__name__)
 
 
 class FlightSearchError(RuntimeError):
@@ -334,13 +337,28 @@ class RouteStackClient:
                 errors.append(result)
             else:
                 offers.extend(result)
-        if not offers and errors:
-            err = errors[0]
-            if isinstance(err, FlightSearchError):
-                raise err
-            if isinstance(err, httpx.TimeoutException):
-                raise FlightSearchError("RouteStack search request timed out.")
-            raise FlightSearchError(str(err) or f"RouteStack request failed: {type(err).__name__}")
+        if errors:
+            if offers:
+                # Some per-date/per-airport searches failed (timeout, network
+                # error, provider rejection, ...) but others succeeded --
+                # keep going with the partial results rather than dropping
+                # the whole search, but log it so silent partial failures
+                # are visible.
+                logger.warning(
+                    "%d of %d RouteStack date/airport searches failed; "
+                    "continuing with %d offer(s) from the rest: %s",
+                    len(errors),
+                    len(results),
+                    len(offers),
+                    "; ".join(str(err) or type(err).__name__ for err in errors),
+                )
+            else:
+                err = errors[0]
+                if isinstance(err, FlightSearchError):
+                    raise err
+                if isinstance(err, httpx.TimeoutException):
+                    raise FlightSearchError("RouteStack search request timed out.")
+                raise FlightSearchError(str(err) or f"RouteStack request failed: {type(err).__name__}")
 
         unique: dict[tuple[Any, ...], FlightOption] = {}
         for offer in offers:
@@ -385,7 +403,22 @@ class RouteStackClient:
                 )
             return cached_offers
 
-        payload = await self._post("/mcp/flight/search", body)
+        try:
+            payload = await self._post("/mcp/flight/search", body)
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            route = f"{origin}->{destination}"
+            when = departure.isoformat() + (f"/{returning.isoformat()}" if returning else "")
+            logger.warning(
+                "RouteStack %s for %s on %s timed out/unreachable: %s",
+                type(exc).__name__,
+                route,
+                when,
+                exc,
+            )
+            raise FlightSearchError(
+                f"RouteStack request for {route} on {when} "
+                f"{'timed out' if isinstance(exc, httpx.TimeoutException) else 'failed (network error)'}."
+            ) from exc
         raw_results = payload.get("result") or []
         if isinstance(raw_results, dict):
             raw_results = raw_results.get("result") or raw_results.get("flights") or []

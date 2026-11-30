@@ -17,7 +17,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
     ApplicationHandlerStop,
@@ -37,10 +37,10 @@ from .airports import (
     local_airport_suggestions,
 )
 from .command_input import command_arguments
-from .formatting import format_results, selected_results
+from .formatting import format_results, format_results_chunks, selected_results
 from .links import expedia_search_url, google_flights_url, kayak_search_url
 from .models import Cabin, DepartureWindow, FlightOption, Priority, SearchRequest
-from .ranking import itinerary_risks, rank_flights
+from .ranking import RankedResults, itinerary_risks, rank_flights
 from .routestack import FlightSearchError, RouteStackClient
 from .watch_store import UserProfile, WatchStore
 from .watching import (
@@ -1616,6 +1616,83 @@ def suggested_departure_date(departure: date, flexible_days: int = 3) -> date:
     )
 
 
+async def _send_result_messages(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    results: RankedResults,
+    request: SearchRequest,
+    origin_label: str,
+    destination_label: str,
+    observed_prices: list[float] | None,
+    search_note: str | None,
+) -> None:
+    """Send the formatted flight results, splitting across multiple Telegram
+    messages when the content is too long for a single one (Telegram's hard
+    limit is 4096 characters). The inline booking keyboard is attached only
+    to the final chunk. If Telegram still rejects a chunk (``BadRequest``,
+    e.g. an unexpected parsing error or a chunk that is somehow still too
+    long), fall back to a shorter top-3 summary instead of crashing/hiding
+    the error behind a generic message.
+    """
+    keyboard = _booking_keyboard(_store_booking_options(context, results, request))
+    chunks = format_results_chunks(
+        results,
+        request,
+        origin_label,
+        destination_label,
+        observed_prices=observed_prices,
+        search_note=search_note,
+    )
+    try:
+        for index, chunk in enumerate(chunks):
+            await update.message.reply_text(
+                chunk,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                reply_markup=keyboard if index == len(chunks) - 1 else None,
+            )
+    except BadRequest as exc:
+        logger.error(
+            "Telegram rejected result chunk %d/%d (%d chars): %s",
+            index + 1,
+            len(chunks),
+            len(chunk),
+            exc,
+        )
+        fallback_chunks = format_results_chunks(
+            results,
+            request,
+            origin_label,
+            destination_label,
+            observed_prices=observed_prices,
+            search_note=search_note,
+            limit=3,
+        )
+        try:
+            for index, chunk in enumerate(fallback_chunks):
+                await update.message.reply_text(
+                    chunk,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                    reply_markup=(
+                        keyboard if index == len(fallback_chunks) - 1 else None
+                    ),
+                )
+        except BadRequest as fallback_exc:
+            logger.error(
+                "Telegram also rejected the summarized fallback message "
+                "(chunk %d/%d, %d chars): %s",
+                index + 1,
+                len(fallback_chunks),
+                len(chunk),
+                fallback_exc,
+            )
+            await update.message.reply_text(
+                "Results were found but were too long to display. Please narrow "
+                "your search (fewer flexible days, or a single date) and try again."
+            )
+
+
 async def confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     answer = update.message.text.strip().lower()
     if answer == "cancel":
@@ -1697,27 +1774,29 @@ async def confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                     )
                 except Exception:
                     logger.exception("Could not update saved search history")
-            message = format_results(
+            await _send_result_messages(
+                update,
+                context,
                 results,
                 request,
                 origin_label,
                 destination_label,
-                observed_prices=observed_prices,
-                search_note=search_note,
-            )
-            await update.message.reply_text(
-                message,
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
-                reply_markup=_booking_keyboard(
-                    _store_booking_options(context, results, request)
-                ),
+                observed_prices,
+                search_note,
             )
     except FlightSearchError as exc:
         logger.warning("Flight search failed: %s", exc)
         await update.message.reply_text(
             f"I couldn't complete the live search: {exc}\n"
             "No price estimate was substituted. Please try again."
+        )
+    except BadRequest as exc:
+        logger.error(
+            "Telegram rejected the search results message: %s", exc
+        )
+        await update.message.reply_text(
+            "The live search succeeded, but Telegram rejected the results message. "
+            "Please try again shortly."
         )
     except Exception:
         logger.exception("Unexpected search error")

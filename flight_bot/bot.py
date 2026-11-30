@@ -156,7 +156,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "/quick New York to Paris on October 10, 2026 for 8 days\n\n"
         "For cities with spaces:\n"
         "/flight New York, NY | Los Angeles, CA | 2026-09-15\n\n"
-        "Smart defaults: round trip returning after 7 nights, 4 adults, economy, "
+        "Smart defaults: round trip returning after 7 nights, 1 adult, economy, "
         "flexible dates, nearby airports for domestic trips only, and automatic "
         "baggage (2 checked + 1 carry-on by default).\n\n"
         "Override with options such as --return 2026-09-20 --nights 5 "
@@ -184,7 +184,7 @@ async def defaults_command(
     await update.message.reply_text(
         "Smart defaults for /flight:\n"
         "• Round trip returning 7 days later\n"
-        "• 4 adults in Economy\n"
+        "• 1 adult in Economy (use --adults 1-9 to change)\n"
         "• Flexible dates within ±3 days\n"
         "• Nearby airports: on domestic, off international\n"
         "• Baggage: 2 checked + 1 carry-on per traveler\n"
@@ -309,7 +309,7 @@ async def on_startup(application: Application) -> None:
 
 async def begin_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data["trip"] = {
-        "adults": 4,
+        "adults": 1,
         "cabin": Cabin.ECONOMY,
         "currency": context.application.bot_data["settings"].default_currency,
         "checked_bags": 2,
@@ -418,7 +418,7 @@ def parse_flight_command(args: list[str]) -> dict:
         "destination": args[1].strip().replace("_", " "),
         "departure_date": departure_value,
         "return_date": departure_value + timedelta(days=7),
-        "adults": 4,
+        "adults": 1,
         "cabin": Cabin.ECONOMY,
         "flexible_dates": True,
         "flexible_days": 3,
@@ -688,7 +688,7 @@ async def flight_command(
             "Example:\n"
             "/flight JFK LAX 2026-09-15\n"
             "/flight LGA CLT Nov 2, 2026 for 1 week\n\n"
-            "This defaults to a 7-night round trip, 4 adults, economy, flexible "
+            "This defaults to a 7-night round trip, 1 adult, economy, flexible "
             "dates, domestic-only nearby airports, 2 checked bags, and 1 carry-on."
         )
         return ConversationHandler.END
@@ -974,7 +974,7 @@ async def departure(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def _ask_passengers(message, context: ContextTypes.DEFAULT_TYPE) -> int:
-    selected = int(context.user_data["trip"].get("adults", 4))
+    selected = int(context.user_data["trip"].get("adults", 1))
     await message.reply_text(
         f"How many adult passengers? Your selected default is {selected}.",
         reply_markup=_keyboard(
@@ -1377,7 +1377,7 @@ def common_budget_values(trip: dict) -> tuple[int, ...]:
         }[cabin]
     if not trip.get("return_date"):
         per_person *= 0.6
-    center = per_person * int(trip.get("adults", 4))
+    center = per_person * int(trip.get("adults", 1))
     values = {
         _round_budget(center * multiplier)
         for multiplier in (0.75, 1.0, 1.25, 1.75)
@@ -1915,7 +1915,7 @@ def _store_booking_options(
 ) -> tuple[str, list[FlightOption], SearchRequest]:
     options = [
         option
-        for option in selected_results(results, limit=3)
+        for option in selected_results(results, limit=3, sort_by_stops=True)
         if option.booking_payload
     ]
     token = secrets.token_urlsafe(6)

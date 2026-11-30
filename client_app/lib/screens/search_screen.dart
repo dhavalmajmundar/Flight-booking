@@ -19,7 +19,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final budget = TextEditingController();
   DateTime departure = DateTime.now().add(const Duration(days: 30));
   DateTime? returning = DateTime.now().add(const Duration(days: 37));
-  int adults = 4, flexibleDays = 3, checkedBags = 2, carryOn = 1;
+  int adults = 1, flexibleDays = 3, checkedBags = 2, carryOn = 1;
   int minLayover = 60, maxLayover = 300;
   int? maxStops, maxDuration;
   String cabin = 'ECONOMY', nearby = 'auto', priority = 'balanced';

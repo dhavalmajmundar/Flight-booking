@@ -20,7 +20,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       budget = TextEditingController(),
       timezone = TextEditingController();
   bool loading = true, saving = false, avoidRedEye = true;
-  int adults = 4,
+  int adults = 1,
       checked = 2,
       carry = 1,
       minLayover = 60,
@@ -39,7 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => loading = true);
     try {
       final p = Map<String, dynamic>.from(await widget.api.get('/profile'));
-      adults = p['adults'] ?? 4;
+      adults = p['adults'] ?? 1;
       cabin = p['cabin'] ?? 'ECONOMY';
       checked = p['checked_bags'] ?? 2;
       carry = p['carry_on_bags'] ?? 1;

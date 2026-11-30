@@ -78,7 +78,9 @@ def _flexible_date_lines(
     return lines
 
 
-def selected_results(results: RankedResults, limit: int = 5) -> list[FlightOption]:
+def selected_results(
+    results: RankedResults, limit: int = 5, sort_by_stops: bool = False
+) -> list[FlightOption]:
     selected: list[FlightOption] = []
     for option in [
         results.best_overall,
@@ -91,6 +93,14 @@ def selected_results(results: RankedResults, limit: int = 5) -> list[FlightOptio
             selected.append(option)
         if len(selected) >= limit:
             break
+    if sort_by_stops:
+        # Show fewer-stop itineraries first (nonstop at the top) so options
+        # are easy to scan and compare, instead of the best-score order they
+        # were picked in. Callers that build a numbered message (formatting)
+        # and callers that build matching numbered buttons (the booking
+        # keyboard) both opt into this so "#1" always means the same option
+        # in both places.
+        selected = sorted(selected, key=lambda option: (option.stops, option.total_price))
     return selected
 
 
@@ -117,9 +127,10 @@ def _build_blocks(
         if option:
             labels.setdefault(_option_key(option), []).append(label)
 
-    selected = selected_results(results, limit=limit)
+    selected = selected_results(results, limit=limit, sort_by_stops=True)
 
     blocks: list[str] = []
+    divider = "➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖➖"
 
     header_lines = [
         "✈️ <b>Live flight comparison</b>",
@@ -137,13 +148,18 @@ def _build_blocks(
 
     for rank, option in enumerate(selected, 1):
         lines: list[str] = []
+        if rank > 1:
+            lines.append(divider)
         tags = " · ".join(labels.get(_option_key(option), []))
+        stop_summary = "Nonstop" if option.stops == 0 else f"{option.stops} stop(s)"
+        heading = f"<b>#{rank} — {stop_summary}"
         if tags:
-            lines.append(f"<b>#{rank} — {escape(tags)}</b>")
-        else:
-            lines.append(f"<b>#{rank}</b>")
+            heading += f" · {escape(tags)}"
+        heading += "</b>"
+        lines.append(heading)
         airlines = ", ".join(option.airlines)
-        lines.append(f"<b>Airline:</b> {escape(airlines)}")
+        lines.append(f"✈️ <b>Airline:</b> {escape(airlines)}")
+        lines.append("")
         for index, leg in enumerate(option.legs):
             direction = "Outbound" if index == 0 else "Return"
             route = f"{escape(leg.origin)} → {escape(leg.destination)}"
@@ -152,16 +168,17 @@ def _build_blocks(
                 f"{leg.arrival:%a %b %d, %H:%M}"
             )
             stop_text = "Nonstop" if leg.stops == 0 else f"{leg.stops} stop(s)"
+            lines.append(f"<b>{direction}:</b> {route}")
             lines.append(
-                f"<b>{direction}:</b> {route} | {times} | "
-                f"{minutes_text(leg.duration_minutes)} | {stop_text}"
+                f"    {times} · {minutes_text(leg.duration_minutes)} · {stop_text}"
             )
             if leg.layovers:
                 layover_text = ", ".join(
                     f"{escape(airport)} {minutes_text(minutes)}"
                     for airport, minutes in leg.layovers
                 )
-                lines.append(f"<b>Layover(s):</b> {layover_text}")
+                lines.append(f"    <b>Layover(s):</b> {layover_text}")
+        lines.append("")
         baggage = (
             f"{option.checked_bags} checked bag(s) shown included"
             if option.checked_bags is not None
@@ -172,16 +189,13 @@ def _build_blocks(
             if option.carry_on_bags is not None
             else "carry-on allowance not clearly reported"
         )
-        lines.extend(
-            [
-                f"<b>Baggage:</b> {baggage}; {carry_on}",
-                f"<b>Total:</b> {option.currency} {option.total_price:,.2f}",
-                f"<b>Per traveler:</b> {option.currency} "
-                f"{option.total_price / request.adults:,.2f}",
-                f"<b>Source:</b> {option.source} live API",
-                f"<b>Why:</b> {_reason(option, results)}",
-            ]
+        lines.append(f"🧳 <b>Baggage:</b> {baggage}; {carry_on}")
+        lines.append(
+            f"💰 <b>Total:</b> {option.currency} {option.total_price:,.2f} "
+            f"({option.currency} {option.total_price / request.adults:,.2f} per traveler)"
         )
+        lines.append(f"<b>Source:</b> {option.source} live API")
+        lines.append(f"<b>Why:</b> {_reason(option, results)}")
         price_delta = option.total_price - results.cheapest.total_price
         time_saved = results.cheapest.duration_minutes - option.duration_minutes
         if price_delta > 0.005:
@@ -218,9 +232,11 @@ def _build_blocks(
         "\n".join(
             [
                 "<b>Recommendation</b>",
-                "Book #1 for the best overall balance. Choose the option tagged Cheapest "
-                "only if its timing, connections, and baggage terms work for you; choose "
-                "Fastest when reduced travel time is worth any fare difference.",
+                "Options above are sorted by number of stops (nonstop first), not rank. "
+                "Book the option tagged Best overall for the best overall balance. Choose "
+                "the option tagged Cheapest only if its timing, connections, and baggage "
+                "terms work for you; choose Fastest when reduced travel time is worth any "
+                "fare difference.",
                 "",
                 "Fares can change until ticketed. RouteStack is the search source; "
                 "the bot revalidates an itinerary before opening RouteStack's hosted "

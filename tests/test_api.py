@@ -60,7 +60,7 @@ def test_trip_payload_maps_every_safe_default() -> None:
         return_date=date(2026, 9, 22),
     )
     request = payload.request()
-    assert request.adults == 4
+    assert request.adults == 1
     assert request.cabin == Cabin.ECONOMY
     assert request.priority == Priority.BALANCED
     assert request.flexible_days == 3

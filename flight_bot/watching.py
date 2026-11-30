@@ -74,7 +74,7 @@ def parse_watch_command(
     now = now or datetime.now(timezone.utc)
     departure = _future_date(args[2], now.date())
     returning = departure + timedelta(days=7)
-    adults = 4
+    adults = 1
     cabin = Cabin.ECONOMY
     target: float | None = None
     drop_percent = 5.0

@@ -502,7 +502,7 @@ class _WatchDialogState extends State<_WatchDialog> {
       'return_date': roundTrip
           ? date(departure.add(Duration(days: tripDays)))
           : null,
-      'adults': p['adults'] ?? 4,
+      'adults': p['adults'] ?? 1,
       'cabin': p['cabin'] ?? 'ECONOMY',
       'flexible_dates': false,
       'flexible_days': 0,

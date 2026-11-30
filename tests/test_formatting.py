@@ -32,6 +32,28 @@ def option(identifier: str, price: float, minutes: int) -> FlightOption:
     )
 
 
+def option_with_stops(identifier: str, price: float, stops: int) -> FlightOption:
+    return FlightOption(
+        offer_id=identifier,
+        airlines=("Test Air",),
+        airline_codes=("TA",),
+        legs=(
+            Leg(
+                origin="JFK",
+                destination="LAX",
+                departure=datetime(2026, 11, 6, 8),
+                arrival=datetime(2026, 11, 6, 11),
+                duration_minutes=240,
+                stops=stops,
+            ),
+        ),
+        total_price=price,
+        currency="USD",
+        checked_bags=1,
+        booking_payload={"id": identifier},
+    )
+
+
 def request() -> SearchRequest:
     return SearchRequest(
         origin="JFK",
@@ -67,6 +89,29 @@ def test_results_include_three_distinct_recommendations_and_safety_notice() -> N
     assert "Cheapest travel-day check" in message
     assert "Best day:" in message
     assert "does not take payment or issue tickets" in message
+
+
+def test_results_are_sorted_by_stops_not_score() -> None:
+    # The 2-stop option is cheapest (and therefore would normally be ranked
+    # first/"best"), but the displayed order should put nonstop first so
+    # options are easy to scan, with the booking keyboard's numbering (via
+    # selected_results(..., sort_by_stops=True)) matching it.
+    two_stop_cheap = option_with_stops("two-stop", price=120, stops=2)
+    one_stop_mid = option_with_stops("one-stop", price=160, stops=1)
+    nonstop_expensive = option_with_stops("nonstop", price=220, stops=0)
+    results = rank_flights([two_stop_cheap, one_stop_mid, nonstop_expensive], request())
+    assert results is not None
+
+    selected = selected_results(results, limit=3, sort_by_stops=True)
+    assert [item.offer_id for item in selected] == ["nonstop", "one-stop", "two-stop"]
+
+    message = format_results(results, request(), "New York", "Los Angeles")
+    assert message.index("#1") < message.index("#2") < message.index("#3")
+    assert message.index("Nonstop") < message.index("1 stop(s)") < message.index(
+        "2 stop(s)"
+    )
+    # Options are visually separated.
+    assert "➖" in message
 
 
 def international_multi_leg_option(

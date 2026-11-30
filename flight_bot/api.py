@@ -27,7 +27,7 @@ class TripPayload(BaseModel):
     destination: str = Field(min_length=2, max_length=100)
     departure_date: date
     return_date: date | None = None
-    adults: int = Field(default=4, ge=1, le=9)
+    adults: int = Field(default=1, ge=1, le=9)
     cabin: Cabin = Cabin.ECONOMY
     flexible_dates: bool = True
     flexible_days: int = Field(default=3, ge=0, le=7)
@@ -96,7 +96,7 @@ class ProfilePayload(BaseModel):
     required_airlines: list[str] = Field(default_factory=list)
     max_budget: float | None = Field(default=None, gt=0)
     max_layover_minutes: int = Field(default=300, ge=60, le=720)
-    adults: int = Field(default=4, ge=1, le=9)
+    adults: int = Field(default=1, ge=1, le=9)
     cabin: Cabin = Cabin.ECONOMY
     checked_bags: int = Field(default=2, ge=0, le=2)
     carry_on_bags: int = Field(default=1, ge=0, le=2)

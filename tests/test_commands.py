@@ -45,7 +45,7 @@ def test_minimal_flight_command_uses_safe_defaults() -> None:
     trip = parse_flight_command(["JFK", "LAX", future_date()])
     assert trip["origin"] == "JFK"
     assert trip["return_date"] == trip["departure_date"] + timedelta(days=7)
-    assert trip["adults"] == 4
+    assert trip["adults"] == 1
     assert trip["cabin"] == Cabin.ECONOMY
     assert trip["flexible_dates"] is True
     assert trip["flexible_days"] == 3
@@ -230,7 +230,7 @@ def test_custom_budget_button_requests_an_amount_without_advancing() -> None:
     ]
 
 
-def test_guided_round_trip_uses_duration_and_four_passenger_default_button() -> None:
+def test_guided_round_trip_uses_duration_and_one_passenger_default_button() -> None:
     departure_day = date.today() + timedelta(days=30)
     message = SimpleNamespace(text="7 days (default)", reply_text=AsyncMock())
     update = SimpleNamespace(message=message)
@@ -242,14 +242,20 @@ def test_guided_round_trip_uses_duration_and_four_passenger_default_button() -> 
     assert next_state == PASSENGERS
     keyboard = message.reply_text.await_args.kwargs["reply_markup"]
     assert any(
-        button.text == "4 (default)"
+        button.text == "1 (default)"
         for row in keyboard.keyboard
         for button in row
     )
 
-    message.text = "4 (default)"
+    message.text = "1 (default)"
     asyncio.run(passengers(update, context))
-    assert context.user_data["trip"]["adults"] == 4
+    assert context.user_data["trip"]["adults"] == 1
+
+    # The traveler count is still fully optional to change -- pick a
+    # different number and it overrides the default.
+    message.text = "3"
+    asyncio.run(passengers(update, context))
+    assert context.user_data["trip"]["adults"] == 3
 
 
 def test_calendar_keyboard_has_future_date_navigation_without_api_calls() -> None:

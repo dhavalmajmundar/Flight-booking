@@ -44,7 +44,7 @@ class UserProfile:
     max_budget: float | None
     max_layover_minutes: int
     required_airlines: set[str] = field(default_factory=set)
-    adults: int = 4
+    adults: int = 1
     cabin: Cabin = Cabin.ECONOMY
     checked_bags: int = 2
     carry_on_bags: int = 1

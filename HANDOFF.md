@@ -25,6 +25,71 @@ Last updated: 2026-11-30
   this change touches `client_app/**`. Confirm that workflow run is green
   in GitHub Actions before installing the rebuilt APK/Windows zip.
 
+## 2026-11-30 default travelers, result sorting/readability
+
+- User feedback after the hardening fix above: `/flight` and `/search`
+  defaulted to 4 adult passengers (confusing for a solo search), and the
+  result message was hard to scan (dense, no visual separation between
+  options, ranked by an internal score rather than something intuitive like
+  stop count).
+- Default travelers changed from 4 to 1 everywhere it was hardcoded:
+  `flight_bot/bot.py` (`/flight` one-liner, `/search` guided flow, the
+  budget-suggestion helper, and the help/defaults text), `flight_bot/api.py`
+  (`TripPayload`/`ProfilePayload` for the companion app), `flight_bot/
+  watch_store.py` (`UserProfile.adults`), `flight_bot/watching.py`
+  (`/watch` command default), and the Flutter `client_app` screens
+  (`search_screen.dart`, `settings_screen.dart`, `watches_screen.dart`).
+  The traveler count was already fully optional to override — `/flight ...
+  --adults N` (1-9), the `/search` guided-flow passenger-count step, and
+  `/watch ... --adults N` all already existed; only the *default* changed.
+  Did not touch the `user_profiles` table's SQL column default (an inert,
+  idempotent `ADD COLUMN IF NOT EXISTS ... DEFAULT 4` migration — changing
+  it has no effect on the already-provisioned production column, and the
+  app always writes an explicit value on every profile save anyway).
+- `flight_bot/formatting.py`: `selected_results()` gained a `sort_by_stops`
+  flag; when set, the picked options are sorted by (stops, price) instead
+  of score order, so nonstop options are shown first regardless of which
+  one is tagged "Best overall"/"Cheapest"/"Fastest". `_build_blocks` (and
+  therefore `format_results`/`format_results_chunks`) now uses this, and
+  the per-option heading shows the stop count up front (e.g. "#1 —
+  Nonstop", "#2 — 1 stop(s) · Cheapest"). Also widened `flight_bot/bot.py`'s
+  `_store_booking_options` to pass `sort_by_stops=True` too, so the inline
+  "Exact option #1/#2/#3" booking buttons stay numbered consistently with
+  what the message displays — this was a real bug I caught before shipping:
+  sorting only the display copy without also sorting the booking-button
+  selection would have made the buttons point at the wrong itinerary.
+  Updated the "Recommendation" footer text, which previously said "Book #1"
+  assuming #1 was always the best-overall pick; it no longer is.
+- Readability: added a `➖` divider line between each flight option, a blank
+  line after the airline name and after the leg/layover details, baggage
+  and price lines prefixed with 🧳/💰 emoji so they're easy to spot while
+  scanning, and indented the per-leg time/duration/stop line under its
+  route line instead of cramming everything onto one line.
+- Currency (GBP vs USD): not changed yet. The bot's default currency is USD
+  everywhere I can see in code (`Settings.default_currency`, the hardcoded
+  `"currency": "USD"` in `/flight`'s parser, `ProfilePayload.currency`
+  default) — I could not confirm from code alone why a result would show
+  GBP. Possible causes if it recurs: a saved profile's `currency` field
+  really is GBP (only matters for `/search`, since `/flight` hardcodes
+  USD and ignores the profile), or RouteStack's `/mcp/flight/search`
+  response simply doesn't honor the `currency` field in the request body
+  and returns its account's native currency regardless (the code trusts
+  whatever currency the provider's response states — see
+  `routestack.py`'s `_search_dates`, `currency = payload.get("currency")
+  or request.currency`). Needs the actual result text/screenshot to
+  diagnose further before touching this.
+- Tests: added `test_results_are_sorted_by_stops_not_score` in
+  `tests/test_formatting.py`. Updated 4 pre-existing tests whose asserted
+  default was `4` adults to `1`
+  (`test_commands.py::test_minimal_flight_command_uses_safe_defaults`,
+  `test_commands.py::test_guided_round_trip_uses_duration_and_four_passenger_default_button`
+  — renamed to `..._one_passenger_default_button` and extended to also
+  check overriding the default,
+  `test_api.py::test_trip_payload_maps_every_safe_default`,
+  `test_watching.py::test_watch_safe_defaults_use_one_exact_search`). Full
+  suite: 69 passed, same 6 pre-existing date-drift failures as before
+  (unrelated, see prior section).
+
 ## 2026-11-30 bot hardening: long/flexible-search message failures
 
 - Proactive hardening, not a reported production bug: long flexible-date,
